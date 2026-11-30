@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Planilla de Turnos</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+      background-color: #ffffff;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    /* Contenedor principal a tamaño exacto del visor */
+    #viewport {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #ffffff;
+    }
+    /* Envoltorio escalable: en iOS Safari escalar un div evita recortes y pantallazos en el iframe */
+    #sheet-wrapper {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 2100px;
+      height: 1200px;
+      transform-origin: 0 0;
+      -webkit-transform-origin: 0 0;
+      will-change: transform;
+    }
+    iframe#sheet {
+      border: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      pointer-events: none;
+    }
+    /* Capa transparente superior que intercepta todos los gestos táctiles en iPhone sin que el iframe los robe */
+    #touch-layer {
+      position: absolute;
+      inset: 0;
+      z-index: 10;
+      background: transparent;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      cursor: grab;
+    }
+    #touch-layer.dragging {
+      cursor: grabbing;
+    }
+    /* Barra flotante discreta respetando el área segura inferior del iPhone */
+    .zoom-controls {
+      position: fixed;
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+      right: calc(14px + env(safe-area-inset-right, 0px));
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px;
+      border-radius: 16px;
+      background: rgba(15, 23, 42, 0.82);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+    }
+    .zoom-btn {
+      border: 0;
+      border-radius: 10px;
+      height: 36px;
+      min-width: 36px;
+      padding: 0 10px;
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+    .zoom-btn:active {
+      transform: scale(0.94);
+    }
+    .zoom-btn:hover {
+      background: rgba(255, 255, 255, 0.24);
+    }
+    .zoom-btn.reset {
+      background: #008B3D;
+      font-size: 12px;
+      padding: 0 12px;
+    }
+    .zoom-btn.reset:hover {
+      background: #006B2E;
+    }
+  </style>
+</head>
+<body>
+  <div id="viewport">
+    <div id="sheet-wrapper">
+      <iframe
+        id="sheet"
+        scrolling="no"
+        src="about:blank"
+        width="2100"
+        height="1200">
+      </iframe>
+    </div>
+    <!-- Capa táctil dedicada para compatibilidad total con iOS Safari -->
+    <div id="touch-layer" aria-label="Área interactiva de planilla"></div>
+  </div>
+
+  <!-- Controles rápidos de zoom -->
+  <div class="zoom-controls" aria-label="Controles de zoom">
+    <button type="button" class="zoom-btn" id="btn-zoom-out" aria-label="Alejar">−</button>
+    <button type="button" class="zoom-btn reset" id="btn-zoom-reset" aria-label="Ajustar a pantalla">100%</button>
+    <button type="button" class="zoom-btn" id="btn-zoom-in" aria-label="Acercar">+</button>
+  </div>
+
+  <script>
+    // Enlace de respaldo si alguien abre planilla.html sin pasar ?src=
+    const DEFAULT_SHEET_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRpdnxi0RhHeRJQtHlYGhpEA0qkHTOht81_jE0IK7WMVYUVbHA8-Si8fRyGwnw9HBV_ho_qfwyFMWTt/pubhtml?gid=718983041&single=true&range=B2:AK44&widget=false&headers=false&chrome=false';
+
+    // Permite ajustar opcionalmente ancho, alto o margen desde la URL (?w=2100&h=1200&m=45&src=...)
+    const preParams = new URLSearchParams((window.location.search || '').split(/[?&]src=/)[0]);
+    const BASE_WIDTH = Math.max(400, parseInt(preParams.get('w'), 10) || 1600);
+    const BASE_HEIGHT = Math.max(300, parseInt(preParams.get('h'), 10) || 900);
+    const LEFT_MARGIN = preParams.has('m') ? Math.max(0, parseInt(preParams.get('m'), 10) || 0) : 90;
+
+    /**
+     * Lee el enlace completo de Google Sheets pasado tras ?src= (sin necesidad de codificar &),
+     * valida que sea de docs.google.com/spreadsheets y limpia la interfaz de Google Sheets.
+     */
+    function resolveSheetUrl() {
+      try {
+        const rawSearch = window.location.search || '';
+        const srcMatch = rawSearch.match(/[?&]src=([\s\S]+)$/);
+        if (!srcMatch || !srcMatch[1]) return DEFAULT_SHEET_URL;
+
+        let rawUrl = srcMatch[1].trim();
+        if (/^https?%3A/i.test(rawUrl)) {
+          rawUrl = decodeURIComponent(rawUrl);
+        }
+
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'https:' || parsed.hostname !== 'docs.google.com' || !parsed.pathname.startsWith('/spreadsheets/')) {
+          console.warn('URL de planilla no permitida, cargando enlace por defecto.');
+          return DEFAULT_SHEET_URL;
+        }
+
+        if (!parsed.searchParams.has('widget')) parsed.searchParams.set('widget', 'false');
+        if (!parsed.searchParams.has('headers')) parsed.searchParams.set('headers', 'false');
+        if (!parsed.searchParams.has('chrome')) parsed.searchParams.set('chrome', 'false');
+
+        return parsed.toString();
+      } catch (err) {
+        console.warn('No se pudo leer el parámetro src, usando planilla por defecto:', err);
+        return DEFAULT_SHEET_URL;
+      }
+    }
+
+    const viewport = document.getElementById('viewport');
+    const sheetIframe = document.getElementById('sheet');
+    const sheetWrapper = document.getElementById('sheet-wrapper');
+    const touchLayer = document.getElementById('touch-layer');
+    const resetBtn = document.getElementById('btn-zoom-reset');
+
+    // Cargar dinámicamente la planilla solicitada en la URL
+    if (sheetIframe) {
+      sheetIframe.width = String(BASE_WIDTH);
+      sheetIframe.height = String(BASE_HEIGHT);
+      sheetIframe.src = resolveSheetUrl();
+    }
+
+    // Estado del visor (escala, desplazamiento y gestos activos)
+    const state = {
+      fitScale: 1,
+      scale: 1,
+      minScale: 1,
+      maxScale: 5,
+      x: 0,
+      y: 0,
+      isDragging: false,
+      startX: 0,
+      startY: 0,
+      pinchStartDist: 0,
+      pinchStartScale: 1,
+      pinchMidX: 0,
+      pinchMidY: 0,
+      lastTapTime: 0
+    };
+
+    function getViewportSize() {
+      return {
+        vw: viewport ? viewport.clientWidth : (window.innerWidth || document.documentElement.clientWidth),
+        vh: viewport ? viewport.clientHeight : (window.innerHeight || document.documentElement.clientHeight)
+      };
+    }
+
+    function clamp(val, min, max) {
+      return Math.min(Math.max(val, min), max);
+    }
+
+    /**
+     * Mantiene la planilla dentro de los límites visibles y anclada arriba a la izquierda cuando cabe en pantalla
+     */
+    function clampPosition() {
+      const { vw, vh } = getViewportSize();
+      const totalWidth = (BASE_WIDTH + LEFT_MARGIN) * state.scale;
+      const totalHeight = BASE_HEIGHT * state.scale;
+
+      if (totalWidth <= vw) {
+        state.x = 0;
+      } else {
+        state.x = clamp(state.x, vw - totalWidth, 0);
+      }
+
+      if (totalHeight <= vh) {
+        state.y = 0;
+      } else {
+        state.y = clamp(state.y, vh - totalHeight, 0);
+      }
+    }
+
+    /**
+     * Aplica la transformación CSS al envoltorio escalable
+     */
+    function applyTransform() {
+      try {
+        clampPosition();
+        if (sheetWrapper) {
+          sheetWrapper.style.transform = `translate3d(${state.x}px, ${state.y}px, 0) scale(${state.scale})`;
+          sheetWrapper.style.webkitTransform = `translate3d(${state.x}px, ${state.y}px, 0) scale(${state.scale})`;
+        }
+        if (resetBtn) {
+          const pct = Math.round((state.scale / state.fitScale) * 100);
+          resetBtn.textContent = pct + '%';
+        }
+      } catch (err) {
+        console.error('Error al aplicar transformación de zoom:', err);
+      }
+    }
+
+    /**
+     * Calcula el encuadre inicial completo respetando el margen blanco izquierdo
+     */
+    function fitToScreen() {
+      try {
+        if (!sheetWrapper) return;
+        const totalBaseWidth = BASE_WIDTH + LEFT_MARGIN;
+
+        sheetWrapper.style.width = totalBaseWidth + 'px';
+        sheetWrapper.style.height = BASE_HEIGHT + 'px';
+        sheetWrapper.style.paddingLeft = LEFT_MARGIN + 'px';
+
+        const { vw, vh } = getViewportSize();
+        state.fitScale = Math.min(vw / totalBaseWidth, vh / BASE_HEIGHT);
+        state.minScale = state.fitScale;
+        state.maxScale = Math.max(state.fitScale * 5, 2.5);
+        state.scale = state.fitScale;
+        state.x = 0;
+        state.y = 0;
+
+        applyTransform();
+      } catch (err) {
+        console.error('Error al ajustar la escala inicial:', err);
+      }
+    }
+
+    /**
+     * Aplica zoom manteniendo fijo el punto (focalX, focalY) sobre la pantalla
+     */
+    function zoomAt(targetScale, focalX, focalY) {
+      const nextScale = clamp(targetScale, state.minScale, state.maxScale);
+      const ratio = nextScale / state.scale;
+      state.x = focalX - (focalX - state.x) * ratio;
+      state.y = focalY - (focalY - state.y) * ratio;
+      state.scale = nextScale;
+      applyTransform();
+    }
+
+    // Botones flotantes (−, 100%, +)
+    document.getElementById('btn-zoom-in').addEventListener('click', () => {
+      const { vw, vh } = getViewportSize();
+      zoomAt(state.scale * 1.35, vw / 2, vh / 2);
+    });
+
+    document.getElementById('btn-zoom-out').addEventListener('click', () => {
+      const { vw, vh } = getViewportSize();
+      zoomAt(state.scale / 1.35, vw / 2, vh / 2);
+    });
+
+    document.getElementById('btn-zoom-reset').addEventListener('click', fitToScreen);
+
+    // Bloquear gestos nativos de Safari en iOS que interfieren con el pellizco personalizado
+    ['gesturestart', 'gesturechange', 'gestureend'].forEach((evt) => {
+      document.addEventListener(evt, (e) => e.preventDefault(), { passive: false });
+    });
+
+    // Gestos táctiles sobre la capa transparente (1 dedo arrastra, 2 dedos pellizco, doble toque amplía)
+    touchLayer.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 1) {
+        const now = Date.now();
+        const touch = e.touches[0];
+
+        if (now - state.lastTapTime < 280) {
+          e.preventDefault();
+          const target = state.scale > state.fitScale * 1.2 ? state.fitScale : state.fitScale * 2.4;
+          zoomAt(target, touch.clientX, touch.clientY);
+          state.lastTapTime = 0;
+          return;
+        }
+        state.lastTapTime = now;
+
+        state.isDragging = true;
+        state.startX = touch.clientX - state.x;
+        state.startY = touch.clientY - state.y;
+      } else if (e.touches.length === 2) {
+        e.preventDefault();
+        state.isDragging = false;
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        state.pinchStartDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY) || 1;
+        state.pinchStartScale = state.scale;
+        state.pinchMidX = (t0.clientX + t1.clientX) / 2;
+        state.pinchMidY = (t0.clientY + t1.clientY) / 2;
+      }
+    }, { passive: false });
+
+    touchLayer.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      if (e.touches.length === 1 && state.isDragging) {
+        const touch = e.touches[0];
+        state.x = touch.clientX - state.startX;
+        state.y = touch.clientY - state.startY;
+        applyTransform();
+      } else if (e.touches.length === 2 && state.pinchStartDist > 0) {
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const midY = (t0.clientY + t1.clientY) / 2;
+        const targetScale = state.pinchStartScale * (dist / state.pinchStartDist);
+        zoomAt(targetScale, midX, midY);
+      }
+    }, { passive: false });
+
+    touchLayer.addEventListener('touchend', (e) => {
+      if (e.touches.length < 2) {
+        state.pinchStartDist = 0;
+      }
+      if (e.touches.length === 1) {
+        state.isDragging = true;
+        state.startX = e.touches[0].clientX - state.x;
+        state.startY = e.touches[0].clientY - state.y;
+      } else if (e.touches.length === 0) {
+        state.isDragging = false;
+      }
+    });
+
+    // Interacción con ratón (rueda para zoom, arrastrar para desplazarse, doble clic para alternar zoom)
+    touchLayer.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.15 : 0.87;
+      zoomAt(state.scale * factor, e.clientX, e.clientY);
+    }, { passive: false });
+
+    touchLayer.addEventListener('mousedown', (e) => {
+      state.isDragging = true;
+      touchLayer.classList.add('dragging');
+      state.startX = e.clientX - state.x;
+      state.startY = e.clientY - state.y;
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!state.isDragging) return;
+      state.x = e.clientX - state.startX;
+      state.y = e.clientY - state.startY;
+      applyTransform();
+    });
+
+    window.addEventListener('mouseup', () => {
+      state.isDragging = false;
+      touchLayer.classList.remove('dragging');
+    });
+
+    touchLayer.addEventListener('dblclick', (e) => {
+      const target = state.scale > state.fitScale * 1.2 ? state.fitScale : state.fitScale * 2.4;
+      zoomAt(target, e.clientX, e.clientY);
+    });
+
+    // Reajustar al cambiar tamaño de ventana o girar el teléfono
+    window.addEventListener('resize', fitToScreen);
+    window.addEventListener('orientationchange', () => {
+      setTimeout(fitToScreen, 180);
+    });
+
+    fitToScreen();
+  </script>
+</body>
+</html>
