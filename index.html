@@ -804,6 +804,13 @@
                   class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs focus:outline-none focus:border-asnc-green" />
               </div>
 
+              <div>
+                <input id="res-requisito" type="text" placeholder="Requisito: título previo (opcional, separa varios con ;)"
+                  class="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs focus:outline-none focus:border-asnc-green" />
+              </div>
+
+              <button type="submit" id="save-res-btn"
+
               <button type="submit" id="save-res-btn"
                 class="w-full py-2.5 rounded-xl bg-asnc-green text-white text-xs font-bold hover:bg-asnc-dark transition-colors shadow-sm">
                 Añadir recurso a la app
@@ -1767,9 +1774,9 @@
     function getResourceTrackKey(resource) {
       if (!resource) return '';
       if (resource.tipo === 'Planillas') {
-        return `planillas::${resource.bloque || 'general'}`;
+        return `planillas::${normalizeHeader(resource.bloque || 'general')}`;
       }
-      return resource.id || `${resource.bloque}::${resource.titulo}`;
+      return `${normalizeHeader(resource.bloque)}::${normalizeHeader(resource.titulo)}`;
     }
 
     function isProfessionalBlock(block) {
@@ -1795,11 +1802,82 @@
 
     function isResourceViewed(resource) {
       const key = getResourceTrackKey(resource);
-      return key ? state.viewedResources.includes(key) : false;
+      if (!key) return false;
+      if (state.viewedResources.includes(key)) return true;
+      // Compatibilidad con claves antiguas de planillas guardadas antes de normalizar
+      if (resource && resource.tipo === 'Planillas') {
+        return state.viewedResources.includes(`planillas::${resource.bloque || 'general'}`);
+      }
+      return false;
+    }
+
+    function parsePrerequisiteTitles(rawRequisito) {
+      return String(rawRequisito || '')
+        .split(/[;|]/)
+        .map(item => item.trim())
+        .filter(Boolean);
+    }
+
+    function findActivePrerequisiteResource(reqTitle, ownerResource) {
+      const reqNorm = normalizeHeader(reqTitle);
+      if (!reqNorm) return null;
+      const candidates = state.resources.filter(
+        r => r.activo !== false && normalizeHeader(r.titulo) === reqNorm
+      );
+      if (candidates.length === 0) return null;
+
+      // Priorizar coincidencia en el mismo bloque, luego Bienvenida y luego el perfil activo
+      return candidates.find(r => ownerResource && r.bloque === ownerResource.bloque)
+        || candidates.find(r => r.bloque === 'Bienvenida')
+        || candidates.find(r => state.profile && r.bloque === state.profile)
+        || candidates[0];
+    }
+
+    function hasCircularPrerequisite(originKey, candidateResource, visited = new Set()) {
+      const candidateKey = getResourceTrackKey(candidateResource);
+      if (!candidateKey || visited.has(candidateKey)) return false;
+      if (candidateKey === originKey) return true;
+
+      visited.add(candidateKey);
+      const nextTitles = parsePrerequisiteTitles(candidateResource.requisito);
+      for (const title of nextTitles) {
+        const nextRes = findActivePrerequisiteResource(title, candidateResource);
+        if (!nextRes) continue;
+        if (hasCircularPrerequisite(originKey, nextRes, visited)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function getMissingPrerequisites(resource) {
+      if (!resource || !resource.requisito) return [];
+      const reqTitles = parsePrerequisiteTitles(resource.requisito);
+      if (reqTitles.length === 0) return [];
+
+      const selfKey = getResourceTrackKey(resource);
+      const missing = [];
+      const seenKeys = new Set();
+
+      reqTitles.forEach(reqTitle => {
+        const match = findActivePrerequisiteResource(reqTitle, resource);
+        if (!match) return; // Salvaguarda: ignorar títulos inexistentes o inactivos
+
+        const matchKey = getResourceTrackKey(match);
+        if (!matchKey || matchKey === selfKey || seenKeys.has(matchKey)) return; // Ignorar autorreferencias y duplicados
+        if (hasCircularPrerequisite(selfKey, match, new Set())) return; // Salvaguarda anti-bucle circular
+
+        seenKeys.add(matchKey);
+        if (!isResourceViewed(match)) {
+          missing.push(match);
+        }
+      });
+
+      return missing;
     }
 
     function markResourceAsViewed(resource) {
-      if (!resource || !isProfessionalBlock(resource.bloque)) return;
+      if (!resource) return;
       const key = getResourceTrackKey(resource);
       if (key && !state.viewedResources.includes(key)) {
         state.viewedResources.push(key);
@@ -2056,7 +2134,18 @@
     function createResourceCardHtml(res) {
       const meta = getResourceTypeMeta(res.tipo);
       const isPlanilla = res.tipo === 'Planillas';
-      const viewed = isProfessionalBlock(res.bloque) && isResourceViewed(res);
+      const missingPrereqs = getMissingPrerequisites(res);
+      const isLockedByPrereq = missingPrereqs.length > 0;
+      const viewed = !isLockedByPrereq && isResourceViewed(res);
+
+      const prereqBadge = isLockedByPrereq
+        ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-200/80 text-slate-600 text-[10px] font-bold">
+             <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2.3" viewBox="0 0 24 24">
+               <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+             </svg>
+             Bloqueado
+           </span>`
+        : '';
 
       const lockBadge = res.protegido
         ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 text-[10px] font-bold">
@@ -2068,7 +2157,7 @@
         : '';
 
       const viewedBadge = viewed
-        ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-asnc-soft text-asnc-green text-[10px] font-bold">
+        ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/90 text-asnc-green border border-asnc-green/25 text-[10px] font-bold">
              <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2.8" viewBox="0 0 24 24">
                <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 12.75l6 6 9-13.5" />
              </svg>
@@ -2076,34 +2165,64 @@
            </span>`
         : '';
 
+      const cardSurfaceClasses = isLockedByPrereq
+        ? 'bg-slate-50 border-slate-200/90 opacity-80 hover:border-slate-300'
+        : (viewed
+          ? 'bg-asnc-soft/80 border-asnc-green/40 hover:border-asnc-green'
+          : (isPlanilla
+            ? 'bg-white border-amber-200/90 hover:border-asnc-green'
+            : 'bg-white border-slate-200/80 hover:border-asnc-green'));
+
+      const iconBoxClasses = isLockedByPrereq
+        ? 'bg-slate-200/75 text-slate-500'
+        : meta.iconBg;
+
+      const missingNoticeHtml = isLockedByPrereq
+        ? `<p class="text-[11px] font-semibold text-slate-600 mt-1.5 flex items-start gap-1 leading-snug">
+             <svg class="w-3.5 h-3.5 text-slate-500 shrink-0 mt-0.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+               <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+             </svg>
+             <span>Requiere ver antes: ${escapeHtml(missingPrereqs.map(r => r.titulo).join(', '))}</span>
+           </p>`
+        : '';
+
+      const trailingIconHtml = isLockedByPrereq
+        ? `<svg class="w-4 h-4 text-slate-400 shrink-0 mt-1" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+             <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+           </svg>`
+        : `<svg class="w-4 h-4 text-slate-300 group-hover:text-asnc-green transition-colors shrink-0 mt-1" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+             <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
+           </svg>`;
+
       return `
         <button type="button"
           ${isPlanilla ? 'data-tour-planillas="true"' : ''}
           onclick="openResource('${escapeJs(res.id)}')"
-          class="w-full text-left p-4 rounded-2xl bg-white border ${isPlanilla ? 'border-amber-200/90' : 'border-slate-200/80'} hover:border-asnc-green active:scale-[0.99] transition-all shadow-card flex items-start gap-3.5 group">
-          <div class="w-11 h-11 rounded-2xl ${meta.iconBg} flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+          class="w-full text-left p-4 rounded-2xl border ${cardSurfaceClasses} active:scale-[0.99] transition-all shadow-card flex items-start gap-3.5 group">
+          <div class="w-11 h-11 rounded-2xl ${iconBoxClasses} flex items-center justify-center shrink-0 ${isLockedByPrereq ? '' : 'group-hover:scale-105'} transition-transform">
             ${meta.icon}
           </div>
           <div class="flex-1 min-w-0">
             <div class="flex flex-wrap items-center gap-1.5 mb-1">
-              <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wide ${meta.bg}">
+              <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wide ${isLockedByPrereq ? 'bg-slate-200/75 text-slate-600' : meta.bg}">
                 ${escapeHtml(meta.label)}
               </span>
-              ${res.etiqueta ? `<span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 text-[10px] font-semibold">${escapeHtml(res.etiqueta)}</span>` : ''}
+              ${res.etiqueta ? `<span class="px-2 py-0.5 rounded-md ${viewed ? 'bg-white/80 text-slate-600' : 'bg-slate-100 text-slate-500'} text-[10px] font-semibold">${escapeHtml(res.etiqueta)}</span>` : ''}
+              ${prereqBadge}
               ${lockBadge}
               ${viewedBadge}
             </div>
-            <h3 class="text-sm font-bold text-asnc-ink group-hover:text-asnc-green transition-colors leading-snug">
+            <h3 class="text-sm font-bold ${isLockedByPrereq ? 'text-slate-600' : 'text-asnc-ink group-hover:text-asnc-green'} transition-colors leading-snug">
               ${escapeHtml(res.titulo)}
             </h3>
             ${res.descripcion ? `<p class="text-xs text-slate-500 mt-1 leading-relaxed line-clamp-2">${escapeHtml(res.descripcion)}</p>` : ''}
+            ${missingNoticeHtml}
           </div>
-          <svg class="w-4 h-4 text-slate-300 group-hover:text-asnc-green transition-colors shrink-0 mt-1" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
-          </svg>
+          ${trailingIconHtml}
         </button>
       `;
     }
+
 
     /**
      * Apertura de recursos (control de contraseña, plano, planillas y visor integrado)
@@ -2111,6 +2230,13 @@
     function openResource(id) {
       const resource = state.resources.find(r => r.id === id);
       if (!resource) return;
+
+      const missingPrereqs = getMissingPrerequisites(resource);
+      if (missingPrereqs.length > 0) {
+        const pendingTitles = missingPrereqs.map(r => `"${r.titulo}"`).join(', ');
+        showToast(`Debes consultar antes: ${pendingTitles}`);
+        return;
+      }
 
       if (resource.protegido && !state.sessionUnlocked) {
         state.pendingResource = resource;
@@ -2120,6 +2246,7 @@
 
       launchResourceViewer(resource);
     }
+
 
     function launchResourceViewer(resource) {
       markResourceAsViewed(resource);
@@ -2535,6 +2662,9 @@
       const idxProt = col('protegido');
       const idxActivo = col('activo');
       const idxOrden = col('orden');
+      const idxRequisito = headers.findIndex(h =>
+        h === 'requisito' || h === 'requisitos' || h === 'prerrequisito' || h === 'prerrequisitos' || h === 'requiere'
+      );
 
       const parsedResources = [];
       const extractedPlanillas = [];
@@ -2557,6 +2687,7 @@
         const url = idxUrl !== -1 ? String(cols[idxUrl] || '').trim() : '';
         const protegido = idxProt !== -1 ? isTruthyCell(cols[idxProt]) : false;
         const orden = idxOrden !== -1 && cols[idxOrden] !== '' ? (Number(cols[idxOrden]) || i) : i;
+        const requisito = idxRequisito !== -1 ? String(cols[idxRequisito] || '').trim() : '';
 
         if (normalizeHeader(tipo).includes('planilla')) {
           const lower = titulo.toLowerCase();
@@ -2584,10 +2715,18 @@
               url,
               protegido: true,
               activo: true,
-              orden
+              orden,
+              requisito
             };
             planillaCardByBlock.set(bloque, card);
             parsedResources.push(card);
+          } else if (requisito) {
+            const existingCard = planillaCardByBlock.get(bloque);
+            if (!existingCard.requisito) {
+              existingCard.requisito = requisito;
+            } else if (!existingCard.requisito.includes(requisito)) {
+              existingCard.requisito = `${existingCard.requisito}; ${requisito}`;
+            }
           }
           continue;
         }
@@ -2602,9 +2741,11 @@
           url,
           protegido,
           activo: true,
-          orden
+          orden,
+          requisito
         });
       }
+
 
       return { resources: parsedResources, planillas: extractedPlanillas };
     }
@@ -3080,13 +3221,15 @@
       const titulo = document.getElementById('res-titulo').value.trim();
       const descripcion = document.getElementById('res-descripcion').value.trim();
       const url = document.getElementById('res-url').value.trim();
+      const requisitoEl = document.getElementById('res-requisito');
+      const requisito = requisitoEl ? requisitoEl.value.trim() : '';
 
       if (!titulo) return;
 
       if (id) {
         const idx = state.resources.findIndex(r => r.id === id);
         if (idx !== -1) {
-          state.resources[idx] = { ...state.resources[idx], bloque, etiqueta, tipo, protegido, titulo, descripcion, url };
+          state.resources[idx] = { ...state.resources[idx], bloque, etiqueta, tipo, protegido, titulo, descripcion, url, requisito };
         }
         showToast('Recurso actualizado (solo en este dispositivo)');
       } else {
@@ -3099,6 +3242,7 @@
           titulo,
           descripcion,
           url,
+          requisito,
           activo: true,
           orden: state.resources.length + 1
         });
@@ -3124,6 +3268,8 @@
       document.getElementById('res-titulo').value = res.titulo || '';
       document.getElementById('res-descripcion').value = res.descripcion || '';
       document.getElementById('res-url').value = res.url || '';
+      const reqInput = document.getElementById('res-requisito');
+      if (reqInput) reqInput.value = res.requisito || '';
       document.getElementById('form-mode-title').textContent = 'Editar recurso';
       document.getElementById('save-res-btn').textContent = 'Guardar cambios';
       document.getElementById('cancel-edit-btn').classList.remove('hidden');
@@ -3200,18 +3346,19 @@
     }
 
     function downloadCsvCatalog() {
-      const header = ['Bloque', 'Etiqueta', 'Titulo', 'Descripcion', 'Tipo', 'URL_Drive', 'Protegido', 'Activo', 'Orden'];
+      const header = ['Bloque', 'Etiqueta', 'Titulo', 'Descripcion', 'Tipo', 'URL_Drive', 'Protegido', 'Activo', 'Orden', 'Requisito'];
       const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
       const lines = [header.join(',')];
       state.resources.forEach((r, idx) => {
         lines.push([
           r.bloque, r.etiqueta, r.titulo, r.descripcion || '', r.tipo,
-          r.url || '', r.protegido ? 'Sí' : 'No', r.activo === false ? 'No' : 'Sí', r.orden || (idx + 1)
+          r.url || '', r.protegido ? 'Sí' : 'No', r.activo === false ? 'No' : 'Sí', r.orden || (idx + 1), r.requisito || ''
         ].map(esc).join(','));
       });
       triggerFileDownload('uci_asnc_contenidos.csv', lines.join('\n'), 'text/csv;charset=utf-8;');
       showToast('CSV descargado');
     }
+
 
     function downloadManifestJson() {
       const manifest = {
@@ -3233,7 +3380,7 @@
     }
 
     function downloadServiceWorkerJs() {
-      const swCode = `const CACHE_NAME = 'uci-asnc-shell-v3';
+      const swCode = `const CACHE_NAME = 'uci-asnc-shell-v4';
 const ASSETS = ['./', './index.html', './manifest.json', './Logo-ASNC.png'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(ASSETS)));
