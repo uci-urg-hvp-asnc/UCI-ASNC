@@ -18,16 +18,26 @@
   <meta property="og:site_name" content="UCI ASNC" />
   <meta property="og:title" content="UCI ASNC · Plan de Acogida" />
   <meta property="og:description" content="Guía de acogida, mapa interactivo de la unidad, protocolos por categoría y planillas de turnos de la UCI · Área Sanitaria Norte de Córdoba." />
-  <meta property="og:url" content="https://lechado4-lang.github.io/uci-asnc/" />
-  <meta property="og:image" content="https://lechado4-lang.github.io/uci-asnc/Logo-ASNC.png" />
+  <meta property="og:url" content="https://uci-urg-hvp-asnc.github.io/UCI-ASNC/" />
+  <meta property="og:image" content="https://uci-urg-hvp-asnc.github.io/UCI-ASNC/Logo-ASNC.png" />
   <meta property="og:image:type" content="image/png" />
   <meta property="og:locale" content="es_ES" />
   <meta name="twitter:card" content="summary" />
   <meta name="twitter:title" content="UCI ASNC · Plan de Acogida" />
   <meta name="twitter:description" content="Plan de Acogida a Nuevos Profesionales · UCI Área Sanitaria Norte de Córdoba." />
-  <meta name="twitter:image" content="https://lechado4-lang.github.io/uci-asnc/Logo-ASNC.png" />
+  <meta name="twitter:image" content="https://uci-urg-hvp-asnc.github.io/UCI-ASNC/Logo-ASNC.png" />
 
   <title>UCI ASNC · Plan de Acogida</title>
+
+  <!-- Google Analytics 4 (UCI ASNC) -->
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-ML2SFFW10F"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-ML2SFFW10F', { send_page_view: true });
+  </script>
+
 
   <!-- Fuente Inter para máxima legibilidad en dispositivos móviles -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -1394,6 +1404,7 @@
      */
     const state = {
       profile: localStorage.getItem('uci_asnc_profile') || null,
+      uid: localStorage.getItem('uci_asnc_uid') || null,
       activeBlock: 'Bienvenida',
       activeTag: 'Todas',
       searchQuery: '',
@@ -1410,6 +1421,138 @@
       viewedResources: loadViewedResources(),
       tagOrder: loadTagOrder()
     };
+
+    /**
+     * Analítica GA4: código individual (?uid=), helper seguro y cronómetro activo
+     */
+    function initUserTrackingCode(urlParams) {
+      try {
+        const rawUid = urlParams ? urlParams.get('uid') : null;
+        if (rawUid && rawUid.trim()) {
+          const normalizedUid = rawUid.trim().toUpperCase();
+          state.uid = normalizedUid;
+          localStorage.setItem('uci_asnc_uid', normalizedUid);
+        } else if (!state.uid) {
+          const storedUid = localStorage.getItem('uci_asnc_uid');
+          if (storedUid && storedUid.trim()) {
+            state.uid = storedUid.trim().toUpperCase();
+          }
+        }
+
+        if (state.uid && typeof gtag === 'function') {
+          gtag('set', 'user_properties', { codigo_acogida: state.uid });
+        }
+      } catch (err) {
+        console.warn('No se pudo inicializar el código de acogida:', err);
+      }
+    }
+
+    function trackEvent(eventName, params = {}) {
+      try {
+        if (typeof gtag !== 'function') return;
+        const payload = { ...params };
+        if (state.uid) {
+          payload.codigo_acogida = state.uid;
+        }
+        gtag('event', eventName, payload);
+      } catch (err) {
+        console.warn('Error al registrar evento GA4:', eventName, err);
+      }
+    }
+
+    const resourceTimer = {
+      resource: null,
+      startedAt: null,
+      accumulatedMs: 0,
+      openedExternal: false
+    };
+
+    function startResourceTimer(resource) {
+      if (resourceTimer.resource) {
+        stopResourceTimer(false);
+      }
+      resourceTimer.resource = resource;
+      resourceTimer.accumulatedMs = 0;
+      resourceTimer.openedExternal = false;
+      resourceTimer.startedAt = document.hidden ? null : Date.now();
+    }
+
+    function markExternalOpened() {
+      if (resourceTimer.resource) {
+        resourceTimer.openedExternal = true;
+      }
+    }
+
+    function stopResourceTimer(useBeacon = false) {
+      if (!resourceTimer.resource) return;
+
+      if (resourceTimer.startedAt !== null) {
+        resourceTimer.accumulatedMs += Date.now() - resourceTimer.startedAt;
+        resourceTimer.startedAt = null;
+      }
+
+      const res = resourceTimer.resource;
+      const duracionSegundos = Math.min(3600, Math.max(1, Math.round(resourceTimer.accumulatedMs / 1000)));
+      const params = {
+        titulo: res.titulo,
+        bloque: res.bloque,
+        etiqueta: res.etiqueta || 'Sin etiqueta',
+        tipo: res.tipo,
+        perfil: state.profile || res.bloque,
+        duracion_segundos: duracionSegundos,
+        nueva_pestana: resourceTimer.openedExternal ? 'Sí' : 'No'
+      };
+
+      if (useBeacon) {
+        params.transport_type = 'beacon';
+      }
+
+      // Resetear antes de enviar para evitar envíos duplicados
+      resourceTimer.resource = null;
+      resourceTimer.startedAt = null;
+      resourceTimer.accumulatedMs = 0;
+      resourceTimer.openedExternal = false;
+
+      trackEvent('tiempo_recurso', params);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!resourceTimer.resource) return;
+      if (document.hidden) {
+        if (resourceTimer.startedAt !== null) {
+          resourceTimer.accumulatedMs += Date.now() - resourceTimer.startedAt;
+          resourceTimer.startedAt = null;
+        }
+      } else if (resourceTimer.startedAt === null) {
+        resourceTimer.startedAt = Date.now();
+      }
+    });
+
+    window.addEventListener('pagehide', () => {
+      stopResourceTimer(true);
+    });
+
+    let emptySearchDebounceTimer = null;
+    let lastTrackedEmptySearch = '';
+
+    function scheduleEmptySearchTrack(term) {
+      const normalized = String(term || '').trim();
+      if (normalized.length < 3) return;
+      clearTimeout(emptySearchDebounceTimer);
+      emptySearchDebounceTimer = setTimeout(() => {
+        if (state.searchQuery.trim() !== normalized) return;
+        if (normalized.toLowerCase() === lastTrackedEmptySearch.toLowerCase()) return;
+        lastTrackedEmptySearch = normalized;
+        trackEvent('busqueda_sin_resultados', {
+          termino_busqueda: normalized,
+          perfil: state.profile || 'Sin perfil'
+        });
+      }, 1200);
+    }
+
+    function cancelEmptySearchTrack() {
+      clearTimeout(emptySearchDebounceTimer);
+    }
 
     const mapState = {
       scale: 1,
@@ -1452,11 +1595,22 @@
         const passInput = document.getElementById('admin-pass-input');
         if (passInput) passInput.value = state.unitPassword;
 
-        // Mostrar botón de administración solo si se entra con ?admin=1
+        // Mostrar botón de administración solo si se entra con ?admin=1 y capturar ?uid=
         const params = new URLSearchParams(window.location.search);
+        initUserTrackingCode(params);
         if (params.get('admin') === '1') {
           const gearBtn = document.getElementById('admin-gear-btn');
           if (gearBtn) gearBtn.classList.remove('hidden');
+        }
+
+        // Registrar apertura externa tanto en visor de documentos como en visor de plano
+        const viewerExternalBtn = document.getElementById('viewer-external-btn');
+        if (viewerExternalBtn) {
+          viewerExternalBtn.addEventListener('click', markExternalOpened);
+        }
+        const mapOpenPdfBtn = document.getElementById('map-open-pdf-btn');
+        if (mapOpenPdfBtn) {
+          mapOpenPdfBtn.addEventListener('click', markExternalOpened);
         }
 
         // Estado del banner de bienvenida
@@ -1529,6 +1683,10 @@
     function switchBlock(block) {
       state.activeBlock = block;
       state.activeTag = 'Todas';
+      trackEvent('cambio_bloque', {
+        bloque: block,
+        perfil: state.profile || block
+      });
       updateBlockTabsUI();
       renderCategoryProgress();
       renderTagFilters();
@@ -1650,6 +1808,22 @@
       if (resource.etiqueta) {
         markTagAsViewed(resource.bloque, resource.etiqueta);
       }
+
+      // Disparar acogida_completada una sola vez por perfil profesional
+      if (isProfessionalBlock(state.profile)) {
+        const blockResources = state.resources.filter(r => r.activo !== false && r.bloque === state.profile);
+        const total = blockResources.length;
+        const viewedCount = blockResources.filter(r => isResourceViewed(r)).length;
+        const completedKey = `uci_asnc_completed_tracked_${state.profile}`;
+        if (total > 0 && viewedCount === total && localStorage.getItem(completedKey) !== 'true') {
+          localStorage.setItem(completedKey, 'true');
+          trackEvent('acogida_completada', {
+            perfil: state.profile,
+            total_recursos: total
+          });
+        }
+      }
+
       renderCategoryProgress();
       renderTagFilters();
       renderResources();
@@ -1826,9 +2000,13 @@
       if (filtered.length === 0) {
         listEl.innerHTML = '';
         emptyEl.classList.remove('hidden');
+        if (state.searchQuery.length >= 3) {
+          scheduleEmptySearchTrack(state.searchQuery);
+        }
         return;
       }
 
+      cancelEmptySearchTrack();
       emptyEl.classList.add('hidden');
       listEl.innerHTML = filtered.map(res => createResourceCardHtml(res)).join('');
     }
@@ -1945,6 +2123,15 @@
 
     function launchResourceViewer(resource) {
       markResourceAsViewed(resource);
+
+      trackEvent('abrir_recurso', {
+        titulo: resource.titulo,
+        bloque: resource.bloque,
+        etiqueta: resource.etiqueta || 'Sin etiqueta',
+        tipo: resource.tipo,
+        perfil: state.profile || resource.bloque
+      });
+      startResourceTimer(resource);
 
       if (resource.tipo === 'Plano') {
         openMapModal(resource);
@@ -2115,6 +2302,7 @@
     }
 
     function closeViewerModal() {
+      stopResourceTimer(false);
       const modal = document.getElementById('viewer-modal');
       const iframe = document.getElementById('viewer-iframe');
       if (modal) modal.classList.add('hidden');
@@ -2168,6 +2356,7 @@
     }
 
     function closeMapModal() {
+      stopResourceTimer(false);
       const modal = document.getElementById('map-modal');
       if (modal) modal.classList.add('hidden');
     }
@@ -3026,8 +3215,10 @@
 
     function downloadManifestJson() {
       const manifest = {
+        id: '/UCI-ASNC/',
         name: 'UCI ASNC · Plan de Acogida',
         short_name: 'UCI ASNC',
+        scope: './',
         start_url: './index.html',
         display: 'standalone',
         background_color: '#F4F7F5',
@@ -3039,6 +3230,26 @@
       };
       triggerFileDownload('manifest.json', JSON.stringify(manifest, null, 2), 'application/json');
       showToast('manifest.json descargado');
+    }
+
+    function downloadServiceWorkerJs() {
+      const swCode = `const CACHE_NAME = 'uci-asnc-shell-v3';
+const ASSETS = ['./', './index.html', './manifest.json', './Logo-ASNC.png'];
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(ASSETS)));
+  self.skipWaiting();
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))));
+  self.clients.claim();
+});
+self.addEventListener('fetch', (e) => {
+  if (e.request.method !== 'GET') return;
+  if (e.request.url.includes('docs.google.com') || e.request.url.includes('googletagmanager.com') || e.request.url.includes('google-analytics.com')) return;
+  e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+});`;
+      triggerFileDownload('sw.js', swCode, 'application/javascript');
+      showToast('sw.js descargado');
     }
 
     function downloadServiceWorkerJs() {
@@ -3082,9 +3293,11 @@ self.addEventListener('fetch', (e) => {
       window.addEventListener('appinstalled', () => {
         deferredInstallPrompt = null;
         if (installBtn) installBtn.classList.add('hidden');
+        trackEvent('app_instalada', {
+          perfil: state.profile || 'Sin perfil'
+        });
         showToast('UCI ASNC instalada en tu dispositivo');
       });
-    }
 
     async function handleInstallClick() {
       if (deferredInstallPrompt) {
