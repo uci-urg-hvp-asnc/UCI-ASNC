@@ -1,20 +1,15 @@
-// Service Worker ligero para habilitar instalación PWA de UCI ASNC
-const CACHE_NAME = 'uci-asnc-shell-v1';
-const CORE_ASSETS = ['./', './index.html', './manifest.json', './Logo-ASNC.png', './mapa-uci.png'];
-
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS).catch(() => {}))
-  );
+const CACHE_NAME = 'uci-asnc-shell-v3';
+const ASSETS = ['./', './index.html', './manifest.json', './Logo-ASNC.png'];
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(ASSETS)));
   self.skipWaiting();
 });
-
-self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+self.addEventListener('activate', (e) => {
+  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))));
+  self.clients.claim();
 });
-
-self.addEventListener('fetch', (event) => {
-  event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
-  );
+self.addEventListener('fetch', (e) => {
+  if (e.request.method !== 'GET') return;
+  if (e.request.url.includes('docs.google.com') || e.request.url.includes('googletagmanager.com') || e.request.url.includes('google-analytics.com')) return;
+  e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
 });
